@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 # NOTE: Run this manually in terminal venv. Always crashes/times-out if I try to run via VSCode play button.
 
 DEBUG_MODE = True # Set to False when ready to post publicly
-THIS_WEEKS_EMOJI = "🏰"
+THIS_WEEKS_EMOJI = "🧙"
 THIS_WEEKS_INDEX_LOCATION = 1 # use index 1 to skip double feature and treat the main film as latest
 CSV_FILE = "details.csv"
 
@@ -1013,9 +1013,9 @@ def main():
     # What's the tally for our trainee?
     # - Will our batty beginner bloom?
     # Can our candidate climb?
-    # Does our debut deliver?
-    # Will our first-timer find fame?
-    # Does our prodigy prevail?
+    # - Does our debut deliver?
+    # - Will our first-timer find fame?
+    # - Does our prodigy prevail?
     
     # Post 1: Intro
     attendee_count = int(latest_film.get('attendees', 0)) if pd.notna(latest_film.get('attendees')) and latest_film.get('attendees') is not None else 0
@@ -1032,10 +1032,10 @@ def main():
     intro_text = (
         f"😈📊 DEVIL IN THE DETAILS 📊😈\n\n"
         f"An occasional thread with Monsterdon data rankings.\n"
-        f"Will the palace prevail?\n"
+        f"Will our wizard first-timer find fame?\n"
         f"{THIS_WEEKS_EMOJI} {latest_film['title']} ({latest_film['release_year']})\n"
         f"{stats_text}\n"
-        f"{THIS_WEEKS_EMOJI} ATTENDEES: {attendee_count} Total People (ppl)\n"
+        f"{THIS_WEEKS_EMOJI} PARTICIPATION TROPHY: {participation_score} ppu or Participations Per User. Calculated (Toots + Favs + Boosts) / Users.\n" 
         f"\n#Monsterdon"
     )
     thread_posts.append({'text': intro_text, 'image': None, 'desc': None})
@@ -1064,8 +1064,8 @@ def main():
     # thread_posts.extend(tpm_posts)
 
     # Participation - PPU Reports
-    # ppu_posts = create_timeline_reports(df, latest_film, metric_col='participation_score', unit='ppu', report_title='Monsterdon Participations Per User', subtitle="Participations Per User (ppu)", isDollars=False, useMillions=False, decimals=1)
-    # thread_posts.extend(ppu_posts)
+    ppu_posts = create_timeline_reports(df, latest_film, metric_col='participation_score', unit='ppu', report_title='Monsterdon Participations Per User', subtitle="Participations Per User (ppu)", isDollars=False, useMillions=False, decimals=1)
+    thread_posts.extend(ppu_posts)
 
     # Toot Volume Reports
     # vol_posts = create_timeline_reports(df, latest_film, metric_col='toots', unit='toots', report_title='Monsterdon Toot Volume', subtitle="Total toots", isDollars=False, useMillions=False, decimals=0)
@@ -1076,8 +1076,8 @@ def main():
     # thread_posts.extend(tpm_posts)
 
     # # # Attendance Reports
-    attendance_posts = create_timeline_reports(df, latest_film, metric_col='attendees', unit='ppl', report_title='Monsterdon Attendees', subtitle="Total People (ppl)", isDollars=False, useMillions=False, decimals=0)
-    thread_posts.extend(attendance_posts)
+    # attendance_posts = create_timeline_reports(df, latest_film, metric_col='attendees', unit='ppl', report_title='Monsterdon Attendees', subtitle="Total People (ppl)", isDollars=False, useMillions=False, decimals=0)
+    # thread_posts.extend(attendance_posts)
 
     # -=-=-=-=-=-=-=-=-
 

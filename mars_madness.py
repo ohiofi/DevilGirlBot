@@ -936,14 +936,26 @@ def get_poll_winner(poll_id, match_details):
         return None
 
 
-def initialize_new_bracket():
-    """Initializes a new bracket layout on Monday using the last 8 unique movies."""
-    # Account for the new dictionary format by extracting the "title" string.
-    # Safely handles the hardcoded fallback string list via type checking.
-    recent_movies = [
-        movie["title"] if isinstance(movie, dict) else movie 
-        for movie in movieList[:8]
-    ]
+
+def initialize_new_bracket(last_weeks_winner=None):
+    """Initializes a new bracket layout on Monday using the last 8 unique movies, 
+
+    excluding last week's champion to avoid back-to-back appearances.
+    """
+    recent_movies = []
+    
+    for movie in movieList:
+        title = movie["title"] if isinstance(movie, dict) else movie
+        
+        # Skip last week's winner
+        if last_weeks_winner and title == last_weeks_winner:
+            continue
+            
+        recent_movies.append(title)
+        
+        # Stop once we have 8 valid entrants
+        if len(recent_movies) == 8:
+            break
 
     # Standard 8-team bracket seed matching: 1v8, 4v5, 2v7, 3v6
     state = {
@@ -1003,6 +1015,8 @@ def initialize_new_bracket():
         },
     }
     return state
+
+
 
 
 def load_state():
@@ -1306,7 +1320,10 @@ def main():
             post_monday_wrapup(state)
             print("Resetting bracket records completely for the new week...")
             
-            new_state = initialize_new_bracket()
+            # Extract last week's champion from the Finals match (match 6)
+            last_weeks_winner = state.get("matches", {}).get("6", {}).get("winner")
+            
+            new_state = initialize_new_bracket(last_weeks_winner=last_weeks_winner)
             state.clear()
             state.update(new_state)
             
