@@ -8,7 +8,7 @@ import re
 import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageEnhance, ImageChops, ImageColor
 import logging
 from pathlib import Path
 from enum import Enum
@@ -504,6 +504,65 @@ def advance_state(current_state):
     except ValueError:
         return BracketState.INTRO
 
+
+def apply_duotone_poster_background(
+    base_img,
+    poster_path,
+    color_scheme,
+    opacity=0.15,
+    contrast=2.2,
+    grain_sigma=45,
+    grain_alpha=0.35,
+):
+    """
+    Crops poster to fill the bracket canvas, applies high-contrast duotone + film grain
+    with automatic dark/light polarity detection so dark themes never invert into a negative.
+    """
+    if not poster_path or not poster_path.exists():
+        return base_img
+
+    try:
+        with Image.open(poster_path) as raw_poster:
+            poster = ImageOps.fit(raw_poster.convert("RGB"), base_img.size, method=Image.Resampling.LANCZOS)
+
+            gray = ImageOps.grayscale(poster)
+            gray = ImageEnhance.Contrast(gray).enhance(contrast)
+
+            # Compare perceived brightness of canvas_color vs track_color
+            def luminance(color_val):
+                r, g, b = ImageColor.getrgb(color_val)
+                return 0.299 * r + 0.587 * g + 0.114 * b
+
+            canvas_lum = luminance(color_scheme["canvas_color"])
+            track_lum = luminance(color_scheme["track_color"])
+
+            if canvas_lum < track_lum:
+                # DARK THEME: Keep shadows dark (canvas_color) and highlights bright (track_color or text_color)
+                dark_tone = color_scheme["canvas_color"]
+                light_tone = color_scheme["track_color"]
+            else:
+                # LIGHT THEME: Keep shadows dark (track_color) and highlights bright (canvas_color)
+                dark_tone = color_scheme["track_color"]
+                light_tone = color_scheme["canvas_color"]
+
+            duotone = ImageOps.colorize(
+                gray,
+                black=dark_tone,
+                white=light_tone,
+            ).convert("RGB")
+
+            if grain_sigma > 0 and grain_alpha > 0:
+                noise = Image.effect_noise(base_img.size, grain_sigma).convert("RGB")
+                grained = ImageChops.overlay(duotone, noise)
+                duotone = Image.blend(duotone, grained, alpha=grain_alpha)
+
+            return Image.blend(base_img, duotone, alpha=opacity)
+
+    except Exception as err:
+        print(f"⚠️ Could not render background winner poster ({poster_path}): {err}")
+        return base_img
+
+
 def calculate_poll_duration():
     """Calculates seconds until target expiration time (17:59:50 tomorrow)."""
     LOCAL_TZ = ZoneInfo("America/New_York")
@@ -526,10 +585,10 @@ def draw_bracket_text_node(
     node_line_length,
     track_offset,
     title_text="???",
+    align="left",
 ):
-    display_text = addEllipsisIfTooLong(text or title_text, max_len=31)
-
-    # LIGHT MODE TEXT: Dark slate for populated items, muted gray for empty slots
+    raw_label = strip_year_from_title(text) if text else title_text
+    display_text = addEllipsisIfTooLong(raw_label, max_len=31)
     color = color_scheme["text_color"] if text else color_scheme["muted_text_color"]
 
     # Draw horizontal bracket line
@@ -539,13 +598,25 @@ def draw_bracket_text_node(
         width=color_scheme["track_width"],
     )
 
+    # Calculate text X position and Pillow anchor based on alignment
+    if align == "center":
+        text_x = x + (node_line_length // 2)
+        anchor = "mm"
+    elif align == "right":
+        text_x = x + node_line_length
+        anchor = "rm"
+    else:  # "left"
+        text_x = x
+        anchor = "lm"
+
     # Render text cleanly above line with background outline stroke
     drawing_object.text(
-        (x, y - (font_size // 2) - 4),
+        (text_x, y),
         display_text,
         fill=color,
         font=font,
-        stroke_width=4,
+        anchor=anchor,
+        stroke_width=3,
         stroke_fill=color_scheme["canvas_color"],
     )
 
@@ -595,143 +666,154 @@ def execute_fsm_step(current_state, state, expires_in_seconds, emojis):
     return False
 
 def generate_bracket_graphic(state, color_scheme):
-    width, height = 1200, 800
+    width, height = 1500, 1000
 
-    # LIGHT MODE: Crisp cream/off-white canvas color
+    # 1. Start with the solid theme canvas color
     img = Image.new("RGB", (width, height), color=color_scheme["canvas_color"])
+
+    # 2. Layer the latest poll winner's poster as a subtle duotone background
+    latest_winner = get_latest_poll_winner(state)
+    if latest_winner:
+        winner_poster_path = get_poster_path(latest_winner)
+        img = apply_duotone_poster_background(
+            base_img=img,
+            poster_path=winner_poster_path,
+            color_scheme=color_scheme,
+            opacity=0.25,
+            contrast=0.45,
+            grain_sigma=50,
+            grain_alpha=0.75,
+        )
+
     draw = ImageDraw.Draw(img)
 
     # Font sizing control variable
-    font_size = 30
+    font_size = 50
 
     try:
-        # Load the unique high-readability font assigned to this specific color profile
         my_font = ImageFont.truetype(color_scheme["font_path"], size=font_size)
     except Exception as font_err:
-        # Graceful logging fallback if execution occurs outside standard Mac desktop environments
         print(f"⚠️ Custom legibility font not found, falling back to system default: {font_err}")
         try:
             my_font = ImageFont.load_default(size=font_size)
         except Exception:
             my_font = ImageFont.load_default()
 
-    # Increased line length from 180 to 260 to give titles room and spread the layout
-    node_line_length = 260
-    color_scheme["track_width"]
-    track_offset = 22
+    # --- HORIZONTAL (X) CONTROL VARIABLES ---
+    margin_x = 50
+    node_line_length = 340
+    col_gap = 190
+    track_offset = 26
+
+    col1_x = margin_x
+    col2_x = col1_x + node_line_length + col_gap
+    col3_x = col2_x + node_line_length + col_gap
+
+    # --- VERTICAL (Y) CONTROL VARIABLES ---
+    top_margin = 120      # Starting Y position for Seed 1 (leaves room for header)
+    pair_gap = 60         # Vertical space between Home and Away inside a single match
+    match_gap = 185       # Vertical space from one Quarterfinal match to the next
+
+    # Quarterfinal Y coordinates (4 pairs = 8 slots)
+    q1_home_y = top_margin
+    q1_away_y = q1_home_y + pair_gap
+
+    q2_home_y = q1_away_y + match_gap
+    q2_away_y = q2_home_y + pair_gap
+
+    q3_home_y = q2_away_y + match_gap
+    q3_away_y = q3_home_y + pair_gap
+
+    q4_home_y = q3_away_y + match_gap
+    q4_away_y = q4_home_y + pair_gap
+
+    # Semifinal Y coordinates (auto-centered around the midpoints of Q1/Q2 and Q3/Q4)
+    s1_mid_y = (q1_away_y + q2_home_y) / 2
+    s1_home_y = s1_mid_y - (pair_gap / 2)
+    s1_away_y = s1_mid_y + (pair_gap / 2)
+
+    s2_mid_y = (q3_away_y + q4_home_y) / 2
+    s2_home_y = s2_mid_y - (pair_gap / 2)
+    s2_away_y = s2_mid_y + (pair_gap / 2)
+
+    # Finals Y coordinates (auto-centered around the midpoint of S1 and S2)
+    fi_mid_y = (s1_away_y + s2_home_y) / 2
+    fi_home_y = fi_mid_y - (pair_gap / 2)
+    fi_away_y = fi_mid_y + (pair_gap / 2)
 
     match_list = state["matches"]
 
     # BORDER BOX
     border_track_width = color_scheme["track_width"] * 4
-        # north border
-    draw.line([(0, 0), (1200, 0)], fill=color_scheme["border_color"], width=border_track_width)
-    # east border
-    draw.line([(1200-2, 0), (1200-2, 800) ],fill=color_scheme["border_color"],width=border_track_width)
-    # south border
-    draw.line([(0, 800-2), (1200, 800-2)],fill=color_scheme["border_color"],width=border_track_width)
-    # west border
-    draw.line([(0, 0), (0, 800)],fill=color_scheme["border_color"],width=border_track_width)
+    draw.line([(0, 0), (width, 0)], fill=color_scheme["border_color"], width=border_track_width)
+    draw.line([(width - 2, 0), (width - 2, height)], fill=color_scheme["border_color"], width=border_track_width)
+    draw.line([(0, height - 2), (width, height - 2)], fill=color_scheme["border_color"], width=border_track_width)
+    draw.line([(0, 0), (0, height)], fill=color_scheme["border_color"], width=border_track_width)
+
     border_track_width = color_scheme["track_width"] * 2
-    # north border
-    draw.line([(0, 0), (1200, 0)], fill=color_scheme["track_color"], width=border_track_width)
-    # east border
-    draw.line([(1200-2, 0), (1200-2, 800) ],fill=color_scheme["track_color"],width=border_track_width)
-    # south border
-    draw.line([(0, 800-2), (1200, 800-2)],fill=color_scheme["track_color"],width=border_track_width)
-    # west border
-    draw.line([(0, 0), (0, 800)],fill=color_scheme["track_color"],width=border_track_width)
+    draw.line([(0, 0), (width, 0)], fill=color_scheme["track_color"], width=border_track_width)
+    draw.line([(width - 2, 0), (width - 2, height)], fill=color_scheme["track_color"], width=border_track_width)
+    draw.line([(0, height - 2), (width, height - 2)], fill=color_scheme["track_color"], width=border_track_width)
+    draw.line([(0, 0), (0, height)], fill=color_scheme["track_color"], width=border_track_width)
 
-    # CONNECTING LINES (Recalculated paths to bridge the new node coordinates seamlessly)
-   
-    # Q1 & Q2 -> S1 Lines (From end of Col 1 line [60 + 260 = 320] to start of Col 2 [450])
-    # draw.line(
-    #     [(320, 110), (385, 110), (385, 190), (450, 190)], fill=track_color, width=track_width
-    # )
-    draw.line([(60 + 260, height * 3/17 + track_offset), (60 + 260 + 60, height * 4/17 + track_offset)], fill=color_scheme["track_color"], width=color_scheme["track_width"])
-    # draw.line(
-    #     [(320, 330), (385, 330), (385, 250), (450, 250)], fill=track_color, width=track_width
-    # )
-    draw.line([(60 + 260 , height * 6/17 + track_offset), (60 + 260 + 60, height * 5/17 + track_offset)], fill=color_scheme["track_color"], width=color_scheme["track_width"])
+    # CONNECTING LINES
+    # Q1 & Q2 -> S1
+    draw.line(
+        [(col1_x + node_line_length, q1_away_y + track_offset), (col2_x, s1_home_y + track_offset)],
+        fill=color_scheme["track_color"],
+        width=color_scheme["track_width"],
+    )
+    draw.line(
+        [(col1_x + node_line_length, q2_home_y + track_offset), (col2_x, s1_away_y + track_offset)],
+        fill=color_scheme["track_color"],
+        width=color_scheme["track_width"],
+    )
 
-    # Q3 & Q4 -> S2 Lines (From end of Col 1 line [320] to start of Col 2 [450])
-    # draw.line(
-    #     [(320, 470), (385, 470), (385, 550), (450, 550)], fill=track_color, width=track_width
-    # )
-    draw.line([(60 + 260 , height * 11/17 + track_offset), (60 + 260 + 60, height * 12/17 + track_offset)], fill=color_scheme["track_color"], width=color_scheme["track_width"])
-    # draw.line(
-    #     [(320, 690), (385, 690), (385, 610), (450, 610)], fill=track_color, width=track_width
-    # )
-    draw.line([(60 + 260 , height * 14/17 + track_offset), (60 + 260 + 60, height * 13/17 + track_offset)], fill=color_scheme["track_color"], width=color_scheme["track_width"])
+    # Q3 & Q4 -> S2
+    draw.line(
+        [(col1_x + node_line_length, q3_away_y + track_offset), (col2_x, s2_home_y + track_offset)],
+        fill=color_scheme["track_color"],
+        width=color_scheme["track_width"],
+    )
+    draw.line(
+        [(col1_x + node_line_length, q4_home_y + track_offset), (col2_x, s2_away_y + track_offset)],
+        fill=color_scheme["track_color"],
+        width=color_scheme["track_width"],
+    )
 
-    # S1 & S2 -> Finals Lines (From end of Col 2 line [450 + 260 = 710] to start of Col 3 [840])
-    # draw.line(
-    #     [(710, 190), (775, 190), (775, 370), (840, 370)], fill=track_color, width=track_width
-    # )
-    draw.line([(60 + 260 + 60 + 260 , height * 5/17 + track_offset), (60 + 260 + 60 + 260 + 60, height * 8/17 + track_offset)], fill=color_scheme["track_color"], width=color_scheme["track_width"])
-    # draw.line(
-    #     [(710, 610), (775, 610), (775, 430), (840, 430)], fill=track_color, width=track_width
-    # )
-    draw.line([(60 + 260 + 60 + 260 , height * 12/17 + track_offset), (60 + 260 + 60 + 260 + 60, height * 9/17 + track_offset)], fill=color_scheme["track_color"], width=color_scheme["track_width"])
-
-    # --- ADJUSTED HORIZONTAL SPACING MAP ---
-    # Col 1 (Quarterfinals) X = 60
-    # Col 2 (Semifinals)    X = 450  (60 + 260 line length + 130 connector gap)
-    # Col 3 (Finals)        X = 840  (450 + 260 line length + 130 connector gap)
-    # Right-most edge ends cleanly near X = 1100 (leaving a nice 100px right margin)
+    # S1 & S2 -> Finals
+    draw.line(
+        [(col2_x + node_line_length, s1_away_y + track_offset), (col3_x, fi_home_y + track_offset)],
+        fill=color_scheme["track_color"],
+        width=color_scheme["track_width"],
+    )
+    draw.line(
+        [(col2_x + node_line_length, s2_home_y + track_offset), (col3_x, fi_away_y + track_offset)],
+        fill=color_scheme["track_color"],
+        width=color_scheme["track_width"],
+    )
 
     text_nodes = [
-        # QUARTERFINALS (Col 1: X = 60)
-        {"x": 60, "y": height *  2/17, "text": match_list["0"]["home"], "title_text": "Seed 1"},
-        {"x": 60, "y": height *  3/17, "text": match_list["0"]["away"], "title_text": "Seed 8"},
-        {"x": 60, "y": height *  6/17, "text": match_list["1"]["home"], "title_text": "Seed 4"},
-        {"x": 60, "y": height *  7/17, "text": match_list["1"]["away"], "title_text": "Seed 5"},
-        {"x": 60, "y": height * 10/17, "text": match_list["2"]["home"], "title_text": "Seed 2"},
-        {"x": 60, "y": height * 11/17, "text": match_list["2"]["away"], "title_text": "Seed 7"},
-        {"x": 60, "y": height * 14/17, "text": match_list["3"]["home"], "title_text": "Seed 3"},
-        {"x": 60, "y": height * 15/17, "text": match_list["3"]["away"], "title_text": "Seed 6"},
-        # SEMIFINALS (Col 2: X = 450)
-        {
-            "x": 60 + 260 + 60,
-            "y": height * 4/17,
-            "text": match_list["4"]["home"],
-            "title_text": "Winner Q1",
-        },
-        {
-            "x": 60 + 260 + 60,
-            "y": height * 5/17,
-            "text": match_list["4"]["away"],
-            "title_text": "Winner Q2",
-        },
-        {
-            "x": 60 + 260 + 60,
-            "y": height * 12/17,
-            "text": match_list["5"]["home"],
-            "title_text": "Winner Q3",
-        },
-        {
-            "x": 60 + 260 + 60,
-            "y": height * 13/17,
-            "text": match_list["5"]["away"],
-            "title_text": "Winner Q4",
-        },
-        # FINALS (Col 3: X = 840)
-        {
-            "x": 60 + 260 + 60 + 260 + 60,
-            "y": height * 8/17,
-            "text": match_list["6"]["home"],
-            "title_text": "Winner S1",
-        },
-        {
-            "x": 60 + 260 + 60 + 260 + 60,
-            "y": height * 9/17,
-            "text": match_list["6"]["away"],
-            "title_text": "Winner S2",
-        },
+        # QUARTERFINALS (Col 1 - Left Aligned)
+        {"x": col1_x, "y": q1_home_y, "text": match_list["0"]["home"], "title_text": "Seed 1", "align": "left"},
+        {"x": col1_x, "y": q1_away_y, "text": match_list["0"]["away"], "title_text": "Seed 8", "align": "left"},
+        {"x": col1_x, "y": q2_home_y, "text": match_list["1"]["home"], "title_text": "Seed 4", "align": "left"},
+        {"x": col1_x, "y": q2_away_y, "text": match_list["1"]["away"], "title_text": "Seed 5", "align": "left"},
+        {"x": col1_x, "y": q3_home_y, "text": match_list["2"]["home"], "title_text": "Seed 2", "align": "left"},
+        {"x": col1_x, "y": q3_away_y, "text": match_list["2"]["away"], "title_text": "Seed 7", "align": "left"},
+        {"x": col1_x, "y": q4_home_y, "text": match_list["3"]["home"], "title_text": "Seed 3", "align": "left"},
+        {"x": col1_x, "y": q4_away_y, "text": match_list["3"]["away"], "title_text": "Seed 6", "align": "left"},
+        # SEMIFINALS (Col 2 - Center Aligned)
+        {"x": col2_x, "y": s1_home_y, "text": match_list["4"]["home"], "title_text": "Winner Q1", "align":"left"},
+        {"x": col2_x, "y": s1_away_y, "text": match_list["4"]["away"], "title_text": "Winner Q2", "align":"left"},
+        {"x": col2_x, "y": s2_home_y, "text": match_list["5"]["home"], "title_text": "Winner Q3", "align":"left"},
+        {"x": col2_x, "y": s2_away_y, "text": match_list["5"]["away"], "title_text": "Winner Q4", "align":"left"},
+        # FINALS (Col 3 - Right Aligned)
+        {"x": col3_x, "y": fi_home_y, "text": match_list["6"]["home"], "title_text": "Winner S1", "align": "right"},
+        {"x": col3_x, "y": fi_away_y, "text": match_list["6"]["away"], "title_text": "Winner S2", "align": "right"},
     ]
 
     for each in text_nodes:
-        # draw_bracket_text_node(drawing_object, x, y, text, font, font_size, node_line_length, track_color, track_width, title_text="???")
         draw_bracket_text_node(
             draw,
             each["x"],
@@ -743,17 +825,18 @@ def generate_bracket_graphic(state, color_scheme):
             node_line_length,
             track_offset,
             each["title_text"],
+            each["align"],
         )
 
-    # Header text 
+    # Header text
     draw.text(
-        (1200 - 40, height * 1/17),
+        (width - 50, height * 1 / 17),
         f"MARS MADNESS BRACKET: WEEK OF {state['week_start']}",
         fill=color_scheme["text_color"],
         font=my_font,
         anchor="rm",
         stroke_width=2,
-        stroke_fill=color_scheme["canvas_color"]
+        stroke_fill=color_scheme["canvas_color"],
     )
 
     img.save(GRAPHIC_FILE)
@@ -887,6 +970,15 @@ def generate_matchup_graphic(match_label, left_title, right_title):
 def get_daily_theme():
     return THEMES[(date_to_integer(datetime.now())) % len(THEMES)]
 
+def get_latest_poll_winner(state):
+    """Returns the winner of the most recently completed match (checking Finals down to Q1)."""
+    matches = state.get("matches", {})
+    for match_id in ["6", "5", "4", "3", "2", "1", "0"]:
+        winner = matches.get(match_id, {}).get("winner")
+        if winner:
+            return winner
+    return state.get("last_weeks_winner")
+
 def get_poster_path(movie_title):
     """Looks up the image file path from the loaded dictionary list."""
     for movie in movieList:
@@ -962,6 +1054,7 @@ def initialize_new_bracket(last_weeks_winner=None):
         "current_state": BracketState.INTRO.name,
         "previous_status_id": None,
         "week_start": datetime.now().strftime("%Y-%m-%d"),
+        "last_weeks_winner": last_weeks_winner,
         "matches": {
             "0": {
                 "home": recent_movies[0],
@@ -1274,9 +1367,16 @@ def resolve_and_advance_polls(state):
         save_state(state)
 
 def save_state(state):
+    if DEBUG_MODE:
+        print(f"🤖 [DEBUG] Skipping disk write to {STATE_FILE.name} (Current state: {state.get('current_state')})")
+        return
+
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=4)
 
+def strip_year_from_title(title):
+    """Removes a trailing '(YYYY)' release year for cleaner display."""
+    return re.sub(r"\s*\(\d{4}\)$", "", title).strip()
 
 def main():
     # 1. Load context state
@@ -1319,14 +1419,17 @@ def main():
         if current_state == BracketState.WRAP_UP:
             post_monday_wrapup(state)
             print("Resetting bracket records completely for the new week...")
-            
+
             # Extract last week's champion from the Finals match (match 6)
-            last_weeks_winner = state.get("matches", {}).get("6", {}).get("winner")
-            
+            final_match = state.get("matches", {}).get("6", {})
+            last_weeks_winner = final_match.get("winner")
+            if not last_weeks_winner and final_match.get("poll_id"):
+                last_weeks_winner = get_poll_winner(final_match["poll_id"], final_match)
+
             new_state = initialize_new_bracket(last_weeks_winner=last_weeks_winner)
             state.clear()
             state.update(new_state)
-            
+
             current_state = BracketState.INTRO
             state["current_state"] = current_state.name
             save_state(state)
@@ -1356,6 +1459,7 @@ def main():
 if __name__ == "__main__":
     main()
     # generate_bracket_graphic(load_state(), THEMES[-1])
+    # generate_bracket_graphic(load_state(), random.choice(THEMES))
     # generate_bracket_graphic(load_state(), get_daily_theme())
     # state = load_state()
     # if state:
