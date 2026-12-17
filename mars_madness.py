@@ -505,62 +505,62 @@ def advance_state(current_state):
         return BracketState.INTRO
 
 
-def apply_duotone_poster_background(
-    base_img,
-    poster_path,
-    color_scheme,
-    opacity=0.15,
-    contrast=2.2,
-    grain_sigma=45,
-    grain_alpha=0.35,
-):
-    """
-    Crops poster to fill the bracket canvas, applies high-contrast duotone + film grain
-    with automatic dark/light polarity detection so dark themes never invert into a negative.
-    """
-    if not poster_path or not poster_path.exists():
-        return base_img
+# def apply_duotone_poster_background(
+#     base_img,
+#     poster_path,
+#     color_scheme,
+#     opacity=0.15,
+#     contrast=2.2,
+#     grain_sigma=45,
+#     grain_alpha=0.35,
+# ):
+#     """
+#     Crops poster to fill the bracket canvas, applies high-contrast duotone + film grain
+#     with automatic dark/light polarity detection so dark themes never invert into a negative.
+#     """
+#     if not poster_path or not poster_path.exists():
+#         return base_img
 
-    try:
-        with Image.open(poster_path) as raw_poster:
-            poster = ImageOps.fit(raw_poster.convert("RGB"), base_img.size, method=Image.Resampling.LANCZOS)
+#     try:
+#         with Image.open(poster_path) as raw_poster:
+#             poster = ImageOps.fit(raw_poster.convert("RGB"), base_img.size, method=Image.Resampling.LANCZOS)
 
-            gray = ImageOps.grayscale(poster)
-            gray = ImageEnhance.Contrast(gray).enhance(contrast)
+#             gray = ImageOps.grayscale(poster)
+#             gray = ImageEnhance.Contrast(gray).enhance(contrast)
 
-            # Compare perceived brightness of canvas_color vs track_color
-            def luminance(color_val):
-                r, g, b = ImageColor.getrgb(color_val)
-                return 0.299 * r + 0.587 * g + 0.114 * b
+#             # Compare perceived brightness of canvas_color vs track_color
+#             def luminance(color_val):
+#                 r, g, b = ImageColor.getrgb(color_val)
+#                 return 0.299 * r + 0.587 * g + 0.114 * b
 
-            canvas_lum = luminance(color_scheme["canvas_color"])
-            track_lum = luminance(color_scheme["track_color"])
+#             canvas_lum = luminance(color_scheme["canvas_color"])
+#             track_lum = luminance(color_scheme["track_color"])
 
-            if canvas_lum < track_lum:
-                # DARK THEME: Keep shadows dark (canvas_color) and highlights bright (track_color or text_color)
-                dark_tone = color_scheme["canvas_color"]
-                light_tone = color_scheme["track_color"]
-            else:
-                # LIGHT THEME: Keep shadows dark (track_color) and highlights bright (canvas_color)
-                dark_tone = color_scheme["track_color"]
-                light_tone = color_scheme["canvas_color"]
+#             if canvas_lum < track_lum:
+#                 # DARK THEME: Keep shadows dark (canvas_color) and highlights bright (track_color or text_color)
+#                 dark_tone = color_scheme["canvas_color"]
+#                 light_tone = color_scheme["track_color"]
+#             else:
+#                 # LIGHT THEME: Keep shadows dark (track_color) and highlights bright (canvas_color)
+#                 dark_tone = color_scheme["track_color"]
+#                 light_tone = color_scheme["canvas_color"]
 
-            duotone = ImageOps.colorize(
-                gray,
-                black=dark_tone,
-                white=light_tone,
-            ).convert("RGB")
+#             duotone = ImageOps.colorize(
+#                 gray,
+#                 black=dark_tone,
+#                 white=light_tone,
+#             ).convert("RGB")
 
-            if grain_sigma > 0 and grain_alpha > 0:
-                noise = Image.effect_noise(base_img.size, grain_sigma).convert("RGB")
-                grained = ImageChops.overlay(duotone, noise)
-                duotone = Image.blend(duotone, grained, alpha=grain_alpha)
+#             if grain_sigma > 0 and grain_alpha > 0:
+#                 noise = Image.effect_noise(base_img.size, grain_sigma).convert("RGB")
+#                 grained = ImageChops.overlay(duotone, noise)
+#                 duotone = Image.blend(duotone, grained, alpha=grain_alpha)
 
-            return Image.blend(base_img, duotone, alpha=opacity)
+#             return Image.blend(base_img, duotone, alpha=opacity)
 
-    except Exception as err:
-        print(f"⚠️ Could not render background winner poster ({poster_path}): {err}")
-        return base_img
+#     except Exception as err:
+#         print(f"⚠️ Could not render background winner poster ({poster_path}): {err}")
+#         return base_img
 
 
 def calculate_poll_duration():
@@ -610,15 +610,84 @@ def draw_bracket_text_node(
         anchor = "lm"
 
     # Render text cleanly above line with background outline stroke
+    # drawing_object.text(
+    #     (text_x, y),
+    #     display_text,
+    #     fill=color,
+    #     font=font,
+    #     anchor=anchor,
+    #     stroke_width=3,
+    #     stroke_fill=color_scheme["canvas_color"],
+    # )
     drawing_object.text(
-        (text_x, y),
-        display_text,
-        fill=color,
-        font=font,
-        anchor=anchor,
-        stroke_width=3,
-        stroke_fill=color_scheme["canvas_color"],
-    )
+            (text_x, y),
+            display_text,
+            fill=color,
+            font=font,
+            anchor=anchor,
+            stroke_width=2,
+            stroke_fill=color_scheme["canvas_color"],
+        )
+
+def crop_poster_to_size(poster_path, target_size, centering=(0.5, 0.25)):
+    """Loads a poster and crops/scales it cleanly to target_size (width, height)."""
+    if not poster_path or not poster_path.exists():
+        return None
+    try:
+        with Image.open(poster_path) as raw_poster:
+            return ImageOps.fit(
+                raw_poster.convert("RGB"),
+                target_size,
+                method=Image.Resampling.LANCZOS,
+                centering=centering,
+            )
+    except Exception as err:
+        print(f"⚠️ Could not load/crop poster ({poster_path}): {err}")
+        return None
+
+def apply_duotone_effect(
+    poster_img,
+    color_scheme,
+    base_img=None,
+    opacity=1.0,
+    contrast=2.0,
+    grain_sigma=45,
+    grain_alpha=0.35,
+):
+    """
+    Applies a theme-matched duotone filter + film grain to an already-sized PIL Image.
+    If base_img is provided and opacity < 1.0, blends the result over base_img.
+    """
+    gray = ImageOps.grayscale(poster_img)
+    gray = ImageEnhance.Contrast(gray).enhance(contrast)
+
+    def luminance(color_val):
+        r, g, b = ImageColor.getrgb(color_val)
+        return 0.299 * r + 0.587 * g + 0.114 * b
+
+    if luminance(color_scheme["canvas_color"]) < luminance(color_scheme["track_color"]):
+        dark_tone = color_scheme["canvas_color"]
+        light_tone = color_scheme["track_color"]
+    else:
+        dark_tone = color_scheme["track_color"]
+        light_tone = color_scheme["canvas_color"]
+
+    duotone = ImageOps.colorize(
+        gray,
+        black=dark_tone,
+        white=light_tone,
+    ).convert("RGB")
+
+    if grain_sigma > 0 and grain_alpha > 0:
+        noise = Image.effect_noise(poster_img.size, grain_sigma).convert("RGB")
+        grained = ImageChops.overlay(duotone, noise)
+        duotone = Image.blend(duotone, grained, alpha=grain_alpha)
+
+    if base_img is not None and opacity < 1.0:
+        return Image.blend(base_img, duotone, alpha=opacity)
+
+    return duotone
+
 
 def execute_fsm_step(current_state, state, expires_in_seconds, emojis):
     """Dispatches execution for a single BracketState and returns success status."""
@@ -675,20 +744,30 @@ def generate_bracket_graphic(state, color_scheme):
     latest_winner = get_latest_poll_winner(state)
     if latest_winner:
         winner_poster_path = get_poster_path(latest_winner)
-        img = apply_duotone_poster_background(
-            base_img=img,
-            poster_path=winner_poster_path,
-            color_scheme=color_scheme,
-            opacity=0.25,
-            contrast=0.45,
-            grain_sigma=50,
-            grain_alpha=0.75,
-        )
-
+        cropped_poster = crop_poster_to_size(winner_poster_path, (width, height), centering=(0.5, 0.5))
+        # img = apply_duotone_poster_background(
+        #     base_img=img,
+        #     poster_path=cropped_poster,
+        #     color_scheme=color_scheme,
+        #     opacity=0.25,
+        #     contrast=0.88,
+        #     grain_sigma=50,
+        #     grain_alpha=0.75,
+        # )
+        if cropped_poster:
+            img = apply_duotone_effect(
+                cropped_poster,
+                color_scheme=color_scheme,
+                base_img=img,
+                opacity=0.7,
+                contrast=0.33,
+                grain_sigma=55,
+                grain_alpha=0.257,
+            )
     draw = ImageDraw.Draw(img)
 
     # Font sizing control variable
-    font_size = 50
+    font_size = 52
 
     try:
         my_font = ImageFont.truetype(color_scheme["font_path"], size=font_size)
@@ -855,25 +934,23 @@ def generate_bracket_graphic(state, color_scheme):
 
     return alt_text
 
-def generate_matchup_graphic(match_label, left_title, right_title):
+def generate_matchup_graphic(match_label, left_title, right_title, color_scheme):
     """
-    Creates a 1200x800 canvas with left and right movie posters side-by-side.
-    Guaranteed not to crash if either poster is missing, deleted, or corrupted.
+    Creates a 1200x800 canvas with left and right movie posters side-by-side
+    using the daily theme's duotone palette.
     """
     canvas_w, canvas_h = 1200, 800
     top_margin = 4
     side_margin = 4
     spacing = 2
-    
-    # Calculate target dimensions for each side lane
+
     poster_w = (canvas_w - (side_margin * 2) - spacing) // 2
     poster_h = canvas_h - top_margin - side_margin
 
-    # 1. Initialize canvas background frame
-    img = Image.new("RGB", (canvas_w, canvas_h), color="#1e1f29")
+    # Match the canvas background to the daily theme
+    img = Image.new("RGB", (canvas_w, canvas_h), color=color_scheme["canvas_color"])
     draw = ImageDraw.Draw(img)
 
-    # 2. Load fonts
     try:
         font = ImageFont.truetype("/System/Library/Fonts/Arial Bold.ttf", size=50)
         fallback_font = ImageFont.truetype("/System/Library/Fonts/Arial Bold.ttf", size=30)
@@ -881,88 +958,81 @@ def generate_matchup_graphic(match_label, left_title, right_title):
         font = ImageFont.load_default()
         fallback_font = ImageFont.load_default()
 
-    # 3. Process Left Side Poster Safely
+    # Process Left Side Poster
     left_path = get_poster_path(left_title)
-    left_loaded = False
-    
-    if left_path and left_path.exists():
-        try:
-            with Image.open(left_path) as left_img:
-                left_img.thumbnail((poster_w, poster_h))
-                x_pos = side_margin + (poster_w - left_img.width) // 2
-                y_pos = top_margin + (poster_h - left_img.height) // 2
-                img.paste(left_img, (x_pos, y_pos))
-                left_loaded = True
-        except Exception as img_err:
-            print(f"⚠️ Warning: Left poster '{left_title}' exists but failed to open (corrupted file?): {img_err}")
+    left_cropped = crop_poster_to_size(left_path, (poster_w, poster_h), centering=(0.5, 0.25))
+    if left_cropped:
+        left_duotone = apply_duotone_effect(
+            left_cropped,
+            color_scheme=color_scheme,
+            contrast=1.7,
+            grain_sigma=55,
+            grain_alpha=0.257,
+        )
+        img.paste(left_duotone, (side_margin, top_margin))
+    else:
+        draw.rectangle(
+            [side_margin, top_margin, side_margin + poster_w, top_margin + poster_h],
+            outline="#ff5555",
+            width=4,
+        )
+        draw.text(
+            (side_margin + poster_w // 2, top_margin + poster_h // 2),
+            f"[missing poster for\n{left_title}]",
+            fill="#ff5555",
+            font=fallback_font,
+            anchor="mm",
+            align="center",
+        )
 
-    if not left_loaded:
-        # Visual fallback block displaying the specific movie title instead of crashing
-        draw.rectangle([side_margin, top_margin, side_margin + poster_w, top_margin + poster_h], outline="#ff5555", width=4)
-        error_msg = f"[missing poster for\n{left_title}]"
-        draw.text((side_margin + poster_w // 2, top_margin + poster_h // 2), error_msg, fill="#ff5555", font=fallback_font, anchor="mm", align="center")
-
-    # 4. Process Right Side Poster Safely
+    # Process Right Side Poster
     right_path = get_poster_path(right_title)
-    right_loaded = False
-    
-    if right_path and right_path.exists():
-        try:
-            with Image.open(right_path) as right_img:
-                right_img.thumbnail((poster_w, poster_h))
-                x_pos = side_margin + poster_w + spacing + (poster_w - right_img.width) // 2
-                y_pos = top_margin + (poster_h - right_img.height) // 2
-                img.paste(right_img, (x_pos, y_pos))
-                right_loaded = True
-        except Exception as img_err:
-            print(f"⚠️ Warning: Right poster '{right_title}' exists but failed to open (corrupted file?): {img_err}")
-
-    if not right_loaded:
-        # Visual fallback block displaying the specific movie title instead of crashing
+    right_cropped = crop_poster_to_size(right_path, (poster_w, poster_h), centering=(0.5, 0.25))
+    if right_cropped:
+        right_duotone = apply_duotone_effect(
+            right_cropped,
+            color_scheme=color_scheme,
+            contrast=1.7,
+            grain_sigma=55,
+            grain_alpha=0.257,
+        )
+        img.paste(right_duotone, (side_margin + poster_w + spacing, top_margin))
+    else:
         x_start = side_margin + poster_w + spacing
-        draw.rectangle([x_start, top_margin, x_start + poster_w, top_margin + poster_h], outline="#ff5555", width=4)
-        error_msg = f"[missing poster for\n{right_title}]"
-        draw.text((x_start + poster_w // 2, top_margin + poster_h // 2), error_msg, fill="#ff5555", font=fallback_font, anchor="mm", align="center")
+        draw.rectangle(
+            [x_start, top_margin, x_start + poster_w, top_margin + poster_h],
+            outline="#ff5555",
+            width=4,
+        )
+        draw.text(
+            (x_start + poster_w // 2, top_margin + poster_h // 2),
+            f"[missing poster for\n{right_title}]",
+            fill="#ff5555",
+            font=fallback_font,
+            anchor="mm",
+            align="center",
+        )
 
-    # 5. Centered text
-    draw.text(
-        (canvas_w // 2 + 3, canvas_h // 2), 
-        f"{match_label.upper()}\n\n{left_title}\nversus\n{right_title}", 
-        fill="#000000", 
-        font=font, 
-        anchor="mm",
-        align="center",
-        stroke_width=15,       # Thickness of the outline
-        stroke_fill="#000000" # Color of the outline
-    )
-    draw.text(
-        (canvas_w // 2 - 3, canvas_h // 2), 
-        f"{match_label.upper()}\n\n{left_title}\nversus\n{right_title}", 
-        fill="#000000", 
-        font=font, 
-        anchor="mm",
-        align="center",
-        stroke_width=15,       # Thickness of the outline
-        stroke_fill="#000000" # Color of the outline
-    )
-    draw.text(
-        (canvas_w // 2, canvas_h // 2), 
-        f"{match_label.upper()}\n\n{left_title}\nversus\n{right_title}", 
-        fill="#ffeeff", 
-        font=font, 
-        anchor="mm",
-        align="center",
-        stroke_width=15,       # Thickness of the outline
-        stroke_fill="#000000" # Color of the outline
-    )
+    # # Centered text (kept dark-outlined so light and dark duotones both stay readable)
+    # for offset_x in (3, -3, 0):
+    #     fill_color = "#ffeeff" if offset_x == 0 else "#000000"
+    #     draw.text(
+    #         (canvas_w // 2 + offset_x, canvas_h // 2),
+    #         f"{match_label.upper()}\n\n{left_title}\nversus\n{right_title}",
+    #         fill=fill_color,
+    #         font=font,
+    #         anchor="mm",
+    #         align="center",
+    #         stroke_width=7,
+    #         stroke_fill="#000000",
+    #     )
 
-    # 6. Save out the final compilation image asset
     output_path = SCRIPT_DIR / "mars_madness_matchup.png"
     alt_text = ""
     try:
         img.save(output_path)
         print(f"🎉 Matchup graphic successfully saved to: {output_path}")
-        alt_text = f"Side by side matchup posters for {match_label}: {left_title} vs {right_title}"
+        alt_text = f"Side by side duotone matchup posters for {match_label}: {left_title} vs {right_title}"
     except Exception as save_err:
         print(f"❌ Critical error saving compilation image to disk: {save_err}")
     return alt_text
@@ -1118,6 +1188,7 @@ def load_state():
             return json.load(f)
     return None
 
+
 def post_monday_wrapup(state):
     print("Processing Monday wrap-up before resetting the tournament slate...")
     final_match = state["matches"].get("6")
@@ -1134,25 +1205,45 @@ def post_monday_wrapup(state):
             try:
                 print(f"Replying to the last post with championship announcement...")
                 media_ids = []
+                champ_poster_path = get_poster_path(champion)
+                upload_path = champ_poster_path
+                mime_type = "image/jpeg"
+
+                # Generate duotone version (runs in both DEBUG_MODE and production so you can inspect the PNG)
+                if champ_poster_path and champ_poster_path.exists():
+                    try:
+                        with Image.open(champ_poster_path) as raw_champ:
+                            duotone_champ = apply_duotone_effect(
+                                raw_champ.convert("RGB"),
+                                color_scheme=get_daily_theme(),
+                                contrast=1.6,
+                                grain_sigma=35,
+                                grain_alpha=0.35,
+                            )
+                            duotone_champ_path = SCRIPT_DIR / "champion_duotone.png"
+                            duotone_champ.save(duotone_champ_path)
+                            upload_path = duotone_champ_path
+                            mime_type = "image/png"
+                    except Exception as filter_err:
+                        print(f"⚠️ Could not apply duotone filter to champion poster, using original: {filter_err}")
 
                 if not DEBUG_MODE:
-                    champ_poster_path = get_poster_path(champion)
-                    
-                    if champ_poster_path and champ_poster_path.exists():
+                    if upload_path and upload_path.exists():
                         # Retry loop for uploading media asset (up to 3 attempts)
                         for attempt in range(3):
                             try:
                                 print(f"📤 Uploading champion poster for {champion} (Attempt {attempt + 1}/3)...")
                                 alt_desc = f"Poster for the film {champion}"
                                 media_dict = mastodon.media_post(
-                                    media_file=champ_poster_path,
-                                    mime_type="image/jpeg",
+                                    media_file=upload_path,
+                                    mime_type=mime_type,
                                     description=alt_desc,
                                 )
                                 media_ids.append(media_dict["id"])
                                 break  # Success! Break out of the retry loop.
                             except (MastodonBadGatewayError, MastodonInternalServerError, MastodonServiceUnavailableError) as server_err:
-                                print(f"⚠️ Gateway Error ({server_err.status_code}) on champion poster upload. Retrying in 10s...")
+                                code = getattr(server_err, "status_code", "503/Gateway")
+                                print(f"⚠️ Gateway Error ({code}) on champion poster upload. Retrying in 10s...")
                                 time.sleep(10)
                             except Exception as img_upload_err:
                                 logging.error(f"Fatal error uploading champion poster asset: {img_upload_err}", exc_info=True)
@@ -1172,6 +1263,7 @@ def post_monday_wrapup(state):
                     
             except Exception as api_err:
                 logging.error(f"Failed to post championship announcement reply: {api_err}", exc_info=True)
+
 
 def process_chart_stage(state, match_key):
     """Generates the bracket update image and replies directly to the immediate previous post."""
@@ -1238,7 +1330,7 @@ def process_match_stage(state, match_key):
 
     try:
         print(f"🎨 Generating poster matchup matrix for {match_label}...")
-        alt_text = generate_matchup_graphic(match_label, match["home"], match["away"])
+        alt_text = generate_matchup_graphic(match_label, match["home"], match["away"], get_daily_theme(),)
     except Exception as e:
         logging.error(f"Failed to generate poster matchup asset: {e}", exc_info=True)
         return False
@@ -1458,7 +1550,12 @@ def main():
 
 if __name__ == "__main__":
     main()
-    # generate_bracket_graphic(load_state(), THEMES[-1])
+    # generate_bracket_graphic(load_state(), THEMES[10])
+    # state = load_state()
+    # generate_matchup_graphic(
+    #     state["matches"]["1"]["label"], 
+    #     state["matches"]["1"]["home"], 
+    #     state["matches"]["1"]["away"], THEMES[10])
     # generate_bracket_graphic(load_state(), random.choice(THEMES))
     # generate_bracket_graphic(load_state(), get_daily_theme())
     # state = load_state()
